@@ -122,6 +122,7 @@ const devotionalSchema = new mongoose.Schema({
     updatedAt: { type: Date, default: Date.now }
 });
 const Devotional = mongoose.model('Devotional', devotionalSchema);
+
 // ============================================
 // WEEKLY OUTLOOK SCHEMA
 // ============================================
@@ -134,6 +135,21 @@ const weeklyOutlookSchema = new mongoose.Schema({
 });
 const WeeklyOutlook = mongoose.model('WeeklyOutlook', weeklyOutlookSchema);
 
+// ============================================
+// ABOUT US SCHEMA
+// ============================================
+const aboutUsSchema = new mongoose.Schema({
+    title: { type: String, default: 'About Us' },
+    content: { type: String, default: '' },
+    image1: { type: String, default: '' },
+    image2: { type: String, default: '' },
+    image3: { type: String, default: '' },
+    image1Position: { type: String, default: 'right' },
+    image2Position: { type: String, default: 'left' },
+    image3Position: { type: String, default: 'right' },
+    updatedAt: { type: Date, default: Date.now }
+});
+const AboutUs = mongoose.model('AboutUs', aboutUsSchema);
 
 // ========== FILE UPLOAD CONFIGURATION ==========
 
@@ -286,6 +302,7 @@ app.delete('/api/gallery/:album/bulk-delete', async (req, res) => {
         res.status(500).json({ error: error.message });
     }
 });
+
 // ========== DEVOTIONAL ROUTES ==========
 
 app.get('/api/devotional', async (req, res) => {
@@ -326,6 +343,7 @@ app.put('/api/devotional', async (req, res) => {
         res.status(500).json({ error: error.message });
     }
 });
+
 // ========== YOUTUBE ROUTES ==========
 
 app.get('/api/youtube', async (req, res) => {
@@ -634,7 +652,6 @@ app.delete('/api/contacts/:id', async (req, res) => {
 // WEEKLY OUTLOOK ROUTES
 // ============================================
 
-// GET weekly outlook (latest one)
 app.get('/api/weekly-outlook', async (req, res) => {
     try {
         let weekly = await WeeklyOutlook.findOne().sort({ updatedAt: -1 });
@@ -652,7 +669,6 @@ app.get('/api/weekly-outlook', async (req, res) => {
     }
 });
 
-// POST (create) or PUT (update) weekly outlook
 app.put('/api/weekly-outlook', async (req, res) => {
     try {
         const { pdfUrl, title, date, description } = req.body;
@@ -672,6 +688,54 @@ app.put('/api/weekly-outlook', async (req, res) => {
         }
         
         res.json(weekly);
+    } catch (error) {
+        res.status(500).json({ error: error.message });
+    }
+});
+
+// ============================================
+// ABOUT US ROUTES
+// ============================================
+
+app.get('/api/about-us', async (req, res) => {
+    try {
+        let aboutUs = await AboutUs.findOne();
+        if (!aboutUs) {
+            aboutUs = new AboutUs({
+                title: 'About Us',
+                content: '<p>Welcome to Gethsemane Methodist Church. We are a community of faith dedicated to worship, service, and fellowship.</p>'
+            });
+            await aboutUs.save();
+        }
+        res.json(aboutUs);
+    } catch (error) {
+        res.status(500).json({ error: error.message });
+    }
+});
+
+app.put('/api/about-us', async (req, res) => {
+    try {
+        const { title, content, image1, image2, image3, image1Position, image2Position, image3Position } = req.body;
+        
+        let aboutUs = await AboutUs.findOne();
+        
+        if (aboutUs) {
+            aboutUs.title = title || aboutUs.title;
+            aboutUs.content = content || aboutUs.content;
+            aboutUs.image1 = image1 || aboutUs.image1;
+            aboutUs.image2 = image2 || aboutUs.image2;
+            aboutUs.image3 = image3 || aboutUs.image3;
+            aboutUs.image1Position = image1Position || aboutUs.image1Position;
+            aboutUs.image2Position = image2Position || aboutUs.image2Position;
+            aboutUs.image3Position = image3Position || aboutUs.image3Position;
+            aboutUs.updatedAt = Date.now();
+            await aboutUs.save();
+        } else {
+            aboutUs = new AboutUs({ title, content, image1, image2, image3, image1Position, image2Position, image3Position });
+            await aboutUs.save();
+        }
+        
+        res.json(aboutUs);
     } catch (error) {
         res.status(500).json({ error: error.message });
     }
@@ -703,14 +767,18 @@ app.get('/', (req, res) => {
             gallery: '/api/gallery',
             youtube: '/api/youtube',
             contacts: '/api/contacts',
-            devotional: '/api/devotional'
+            devotional: '/api/devotional',
+            weeklyOutlook: '/api/weekly-outlook',
+            aboutUs: '/api/about-us'
         }
     });
 });
+
 // TEST ROUTE FOR DEVOTIONAL
 app.get('/api/test', (req, res) => {
     res.json({ message: 'Test route works!' });
 });
+
 // ========== START SERVER ==========
 
 const PORT = 5001;
