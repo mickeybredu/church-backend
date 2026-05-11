@@ -16,6 +16,16 @@ mongoose.connect('mongodb://churchadmin:Beeastero@ac-tmxxukz-shard-00-00.whr31rh
 .then(() => console.log('✅ MongoDB Connected'))
 .catch(err => console.log('❌ MongoDB Error:', err));
 
+//Cloudinary Variables//
+
+const cloudinary = require('cloudinary').v2;
+
+cloudinary.config({
+    cloud_name: process.env.CLOUDINARY_CLOUD_NAME,  // Reads from Render env
+    api_key: process.env.CLOUDINARY_API_KEY,        // Reads from Render env
+    api_secret: process.env.CLOUDINARY_API_SECRET   // Reads from Render env
+});
+
 // ========== SCHEMAS ==========
 
 // Announcements Schema
@@ -561,31 +571,179 @@ app.put('/api/gallery', async (req, res) => {
     }
 });
 
+// ============================================
+// FILE UPLOAD CONFIGURATION WITH CLOUDINARY
+// ============================================
+
+const multer = require('multer');
+const streamifier = require('streamifier');
+const cloudinary = require('cloudinary').v2;
+
+// Configure Cloudinary
+cloudinary.config({
+    cloud_name: process.env.CLOUDINARY_CLOUD_NAME,
+    api_key: process.env.CLOUDINARY_API_KEY,
+    api_secret: process.env.CLOUDINARY_API_SECRET
+});
+
+// Use memory storage instead of disk storage
+const storage = multer.memoryStorage();
+
+// Configure multer for file uploads
+const upload = multer({ 
+    storage: storage,
+    limits: { fileSize: 10 * 1024 * 1024 }, // 10MB limit per file
+    fileFilter: (req, file, cb) => {
+        const allowedTypes = /jpeg|jpg|png|gif|webp/;
+        const extname = allowedTypes.test(path.extname(file.originalname).toLowerCase());
+        const mimetype = allowedTypes.test(file.mimetype);
+        if (mimetype && extname) {
+            return cb(null, true);
+        } else {
+            cb(new Error('Only image files are allowed (jpeg, jpg, png, gif, webp)'));
+        }
+    }
+});
+
+// ============================================
+// UPLOAD ENDPOINT - CLOUDINARY VERSION
+// ============================================
+
 app.post('/api/upload/:album', upload.array('photos', 100), async (req, res) => {
     try {
         const album = req.params.album;
         const files = req.files;
+        
+        // Validate album name
+        const validAlbums = ['worship', 'events', 'outreach', 'youth', 'missions'];
+        if (!validAlbums.includes(album)) {
+            return res.status(400).json({ error: 'Invalid album. Must be: worship, events, outreach, youth, missions' });
+        }
+        
+        // Check if files were uploaded
         if (!files || files.length === 0) {
             return res.status(400).json({ error: 'No files uploaded' });
         }
+        
+        console.log(`Uploading ${files.length} files to ${album} album...`);
+        
+        const uploadedPhotos = [];
+        const failedUploads = [];
+        
+        // Process each file
+        for (let i = 0; i < files.length; i++) {
+            const file = files[i];
+            
+            try {
+                // Upload to Cloudinary
+                const result = await new Promise((resolve, reject) => {
+                    const uploadStream = cloudinary.uploader.upload_stream(
+                        {
+                            folder: `church-gallery/${album}`,
+                            transformation: [
+                                { quality: 'auto:good' },
+                                { fetch_format: 'auto' },
+                                { width: 1200, crop: 'limit' } // Limit max width
+                            ],
+                            allowed_formats: ['jpg', 'jpeg', 'png', 'gif', 'webp']
+                        },
+                        (error, result) => {
+                            if (error) reject(error);
+                            else resolve(result);
+                        }
+                    );
+                    
+                    streamifier.createReadStream(file.buffer).pipe(uploadStream);
+                });
+                
+                // Get original filename without extension for title
+                const originalName = path.basename(file.originalname, path.extname(file.originalname));
+                
+                uploadedPhotos.push({
+                    url: result.secure_url,
+                    public_id: result.public_id,
+                    title: originalName,
+                    date: new Date().toLocaleDateString(),
+                    width: result.width,
+                    height: result.height,
+                    format: result.format,
+                    size: file.size
+                });
+                
+                console.log(`✓ Uploaded: ${originalName} (${result.secure_url})`);
+                
+            } catch (fileError) {
+                console.error(`✗ Failed to upload: ${file.originalname}`, fileError.message);
+                failedUploads.push({
+                    filename: file.originalname,
+                    error: fileError.message
+                });
+            }
+        }
+        
+        // Update database with new photos
         let gallery = await Gallery.findOne();
         if (!gallery) {
             gallery = new Gallery({});
         }
+        
+        // Initialize album array if it doesn't exist
         if (!gallery[album]) {
             gallery[album] = [];
         }
-        const today = new Date().toLocaleDateString();
-        const newPhotos = [];
-        for (const file of files) {
-            const photoUrl = `Gallery/${album}/${file.filename}`;
-            const photoTitle = path.basename(file.originalname, path.extname(file.originalname));
-            newPhotos.push({ url: photoUrl, title: photoTitle, date: today });
-        }
-        gallery[album] = [...gallery[album], ...newPhotos];
+        
+        // Add new photos to the album (prepend to show newest first)
+        gallery[album] = [...uploadedPhotos, ...gallery[album]];
         await gallery.save();
-        res.json({ success: true, message: `Successfully uploaded ${files.length} photos`, photos: newPhotos });
+        
+        // Send response
+        res.json({
+            success: true,
+            message: `Uploaded ${uploadedPhotos.length} photo(s) to ${album} album`,
+            uploaded: uploadedPhotos.length,
+            failed: failedUploads.length,
+            photos: uploadedPhotos,
+            failedUploads: failedUploads,
+            album: album
+        });
+        
     } catch (error) {
+        console.error('Upload error:', error);
+        res.status(500).json({ 
+            error: 'Upload failed', 
+            message: error.message,
+            details: error.stack
+        });
+    }
+});
+
+
+// ============================================
+// DELETE PHOTO FROM CLOUDINARY
+// ============================================
+
+app.delete('/api/gallery/:album/:publicId', async (req, res) => {
+    try {
+        const { album, publicId } = req.params;
+        
+        // Delete from Cloudinary
+        const result = await cloudinary.uploader.destroy(publicId);
+        
+        if (result.result !== 'ok') {
+            return res.status(404).json({ error: 'Photo not found in Cloudinary' });
+        }
+        
+        // Remove from database
+        let gallery = await Gallery.findOne();
+        if (gallery && gallery[album]) {
+            gallery[album] = gallery[album].filter(photo => photo.public_id !== publicId);
+            await gallery.save();
+        }
+        
+        res.json({ success: true, message: 'Photo deleted successfully' });
+        
+    } catch (error) {
+        console.error('Delete error:', error);
         res.status(500).json({ error: error.message });
     }
 });
@@ -614,6 +772,20 @@ app.delete('/api/gallery/:album/bulk-delete', async (req, res) => {
         res.status(500).json({ error: error.message });
     }
 });
+
+//////test route
+
+app.get('/api/test-cloudinary', (req, res) => {
+    res.json({
+        cloud_name: process.env.CLOUDINARY_CLOUD_NAME ? '✅ Set' : '❌ Missing',
+        api_key: process.env.CLOUDINARY_API_KEY ? '✅ Set' : '❌ Missing',
+        api_secret: process.env.CLOUDINARY_API_SECRET ? '✅ Set' : '❌ Missing'
+    });
+});
+
+
+
+
 
 // ========== DEVOTIONAL ROUTES ==========
 app.get('/api/devotional', async (req, res) => {
